@@ -22,8 +22,7 @@
 #   * the ReLU after the addition: kept exactly as in the original BasicBlock
 #     (mHC replaces only the shortcut, the block body is unchanged);
 #   * the initialisation of Theta: chosen so that W starts close to the identity
-#     (diagonal = MHC_INIT_DIAG), i.e. the network starts as the ordinary ResNet and
-#     learns the mixing. Theta = 0 would give W = 1/N everywhere (full averaging of the
+#     (diagonal = MHC_INIT_DIAG). Theta = 0 would give W = 1/N everywhere (full averaging of the
 #     streams at initialisation), which removes the identity property mHC is meant to keep.
 
 
@@ -119,7 +118,8 @@ class BasicBlockMHC(nn.Module):
 
     expansion = 1
 
-    def __init__(self, inplanes, planes, stride=1, downsample=None, dilation=1, norm_layer=None, activation=nn.ReLU):
+    def __init__(self, inplanes, planes, stride=1, downsample=None, dilation=1, norm_layer=None, activation=nn.ReLU,
+                 init_diag=MHC_INIT_DIAG, num_streams=MHC_NUM_STREAMS):
 
         super(BasicBlockMHC, self).__init__()
 
@@ -137,7 +137,7 @@ class BasicBlockMHC(nn.Module):
 
         # mHC is used only where the original block has an identity shortcut
         if self.downsample is None:
-            self.mhc = MHCShortcut(planes)
+            self.mhc = MHCShortcut(planes, num_streams=num_streams, init_diag=init_diag)
 
         else:
             self.mhc = None

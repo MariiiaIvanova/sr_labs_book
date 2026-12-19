@@ -1,6 +1,7 @@
 import os
 import sys
 import argparse
+from functools import partial
 import numpy as np
 
 # ВАЖНО: Исправление для numpy
@@ -16,7 +17,7 @@ from torch.utils.data import DataLoader
 # Импорты из ваших модулей
 from common import download_dataset, concatenate, extract_dataset, part_extract, download_protocol, split_musan
 from exercises_blank import train_dataset_loader, test_dataset_loader, ResNet, MainModel, train_network, test_network
-from ResNetBlocksMHC import BasicBlockMHC, mhc_summary                   # [mHC] блок с mHC вместо BasicBlock
+from ResNetBlocksMHC import BasicBlockMHC, MHC_INIT_DIAG, MHC_NUM_STREAMS, mhc_summary
 from LossFunction import AAMSoftmaxLoss
 from Optimizer import SGDOptimizer
 from Scheduler import OneCycleLRScheduler
@@ -80,7 +81,19 @@ def main():
     parser = argparse.ArgumentParser(description='Lab 3: ResNet + mHC (Jin et al., Interspeech 2026), training with augmentation')
     parser.add_argument('--resume', type=str, default='', help='путь к чекпоинту для продолжения обучения, например ../data/lab3_models_aug_mhc/lab3_model_0019.pth')
     parser.add_argument('--accum_steps', type=int, default=1, help='на сколько частей делить батч 128 при нехватке памяти (1 = как в базе)')
+    parser.add_argument('--init-diag', type=float, default=MHC_INIT_DIAG,
+                        help='начальный вес собственного потока в матрице mHC')
+    parser.add_argument('--num-streams', type=int, default=MHC_NUM_STREAMS,
+                        help='число потоков в блоках mHC')
     args = parser.parse_args()
+    if args.num_streams < 2:
+        parser.error('--num-streams должен быть не меньше 2')
+    if not 1 / args.num_streams < args.init_diag < 1:
+        parser.error('--init-diag должен быть между 1 / N и 1')
+    if args.resume and args.init_diag != MHC_INIT_DIAG:
+        parser.error('--init-diag задаёт инициализацию для обучения с нуля')
+    if not torch.cuda.is_available():
+        parser.exit(1, 'Для этого скрипта обучения нужна CUDA.\n')
 
     # Путь к данным
     BASE_PATH = '/mnt/storage/work_dir/databases'
@@ -91,6 +104,8 @@ def main():
     layers = [3, 4, 6, 3]
     activation = nn.ReLU
     num_filters = [32, 64, 128, 256]
+    if any(channels % args.num_streams for channels in num_filters):
+        parser.error('--num-streams должен делить ширину каждого слоя ResNet')
     encoder_type = 'SP'
     nOut = 512
     margin = 0.35
@@ -108,7 +123,7 @@ def main():
     batch_size_val = 128
     num_workers_val = 4
     
-    lr = 2.5
+    lr = 0.25 #2.5
     weight_decay = 0
     val_interval = 5
     max_epoch = 40
@@ -118,6 +133,11 @@ def main():
 
     # [mHC] Отдельная папка для чекпоинтов, чтобы не перезаписать базовую модель
     models_path = '../data/lab3_models_aug_mhc'
+    fresh_variant = args.init_diag != MHC_INIT_DIAG or args.num_streams != MHC_NUM_STREAMS
+    if args.num_streams != MHC_NUM_STREAMS:
+        models_path += f'_streams{args.num_streams}'
+    if args.init_diag != MHC_INIT_DIAG:
+        models_path += f'_diag{args.init_diag}'
     
     # Генерация списков данных
     train_list = []
@@ -149,7 +169,9 @@ def main():
     num_train_spk = len(set(num_train_spk))
     
     # Инициализация модели
-    model = ResNet(BasicBlockMHC, layers=layers, activation=activation,      # [mHC] BasicBlock -> BasicBlockMHC
+    block = partial(BasicBlockMHC, init_diag=args.init_diag, num_streams=args.num_streams)
+    block.expansion = BasicBlockMHC.expansion
+    model = ResNet(block, layers=layers, activation=activation,
                    num_filters=num_filters, nOut=nOut, encoder_type=encoder_type, 
                    n_mels=n_mels, log_input=log_input)
     trainfunc = AAMSoftmaxLoss(nOut=nOut, nClasses=num_train_spk, margin=margin, scale=scale)
@@ -158,6 +180,7 @@ def main():
     # [mHC] Контроль: число параметров и начальные матрицы смешивания
     print('Number of model parameters: {:d}'.format(sum(p.numel() for p in model.parameters())))
     print('Number of mHC parameters:   {:d}'.format(sum(p.numel() for n, p in model.named_parameters() if n.endswith('mhc.theta'))))
+    print(f'mHC streams: {args.num_streams}, init diag: {args.init_diag}')
     print(mhc_summary(model))
     
     # Инициализация загрузчиков данных С АУГМЕНТАЦИЕЙ
@@ -187,7 +210,7 @@ def main():
                                     total_steps=max_epoch*len(train_loader))
     
     # Создаем папку для сохранения моделей (с аугментацией и mHC)
-    os.makedirs(models_path, exist_ok=True)
+    os.makedirs(models_path, exist_ok=not fresh_variant)
     
     # Обучение
     start_epoch = 0
