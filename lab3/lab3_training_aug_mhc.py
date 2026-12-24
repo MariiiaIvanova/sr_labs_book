@@ -1,20 +1,16 @@
 import os
 import sys
 import argparse
+import random
 from functools import partial
 import numpy as np
 
-# ВАЖНО: Исправление для numpy
-np.float = float  # Временное решение для совместимости
-
-# Добавляем пути
+np.float = float
 sys.path.append(os.path.realpath('..'))
 
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
-
-# Импорты из ваших модулей
 from common import download_dataset, concatenate, extract_dataset, part_extract, download_protocol, split_musan
 from exercises_blank import train_dataset_loader, test_dataset_loader, ResNet, MainModel, train_network, test_network
 from ResNetBlocksMHC import BasicBlockMHC, MHC_INIT_DIAG, MHC_NUM_STREAMS, mhc_summary
@@ -25,11 +21,6 @@ from load_save_pth import saveParameters, loadParameters
 
 
 def train_network_accum(train_loader, main_model, optimizer, scheduler, num_epoch, accum_steps, verbose=False):
-    # [mHC] Запасной вариант на случай нехватки памяти GPU: батч из DataLoader (128) делится на
-    # accum_steps частей, градиенты накапливаются, шаг оптимизатора и планировщика делается один раз
-    # на батч. Эффективный размер батча и число шагов OneCycle остаются как в базовом запуске.
-    # Отличие от базы только в статистиках BatchNorm (считаются по части батча).
-    # При accum_steps = 1 эта функция не используется (вызывается ваш train_network).
 
     assert scheduler[1] in ['epoch', 'iteration']
 
@@ -53,7 +44,6 @@ def train_network_accum(train_loader, main_model, optimizer, scheduler, num_epoc
 
             nloss, prec1 = main_model(data_part, label_part)
 
-            # Вес части пропорционален её размеру, чтобы градиент совпадал со средним по всему батчу
             weight = label_part.size(0)/data_label.size(0)
             (nloss*weight).backward()
 
@@ -77,7 +67,6 @@ def train_network_accum(train_loader, main_model, optimizer, scheduler, num_epoc
 
 
 def main():
-    # [mHC] Аргументы командной строки: продолжение с чекпоинта и накопление градиента
     parser = argparse.ArgumentParser(description='Lab 3: ResNet + mHC (Jin et al., Interspeech 2026), training with augmentation')
     parser.add_argument('--resume', type=str, default='', help='путь к чекпоинту для продолжения обучения, например ../data/lab3_models_aug_mhc/lab3_model_0019.pth')
     parser.add_argument('--accum_steps', type=int, default=1, help='на сколько частей делить батч 128 при нехватке памяти (1 = как в базе)')
@@ -85,6 +74,7 @@ def main():
                         help='начальный вес собственного потока в матрице mHC')
     parser.add_argument('--num-streams', type=int, default=MHC_NUM_STREAMS,
                         help='число потоков в блоках mHC')
+    parser.add_argument('--seed', type=int, default=None, help='seed для обучения с нуля')
     args = parser.parse_args()
     if args.num_streams < 2:
         parser.error('--num-streams должен быть не меньше 2')
@@ -92,8 +82,17 @@ def main():
         parser.error('--init-diag должен быть между 1 / N и 1')
     if args.resume and args.init_diag != MHC_INIT_DIAG:
         parser.error('--init-diag задаёт инициализацию для обучения с нуля')
+    if args.seed is not None and not 0 <= args.seed < 2**32:
+        parser.error('--seed должен быть в диапазоне от 0 до 2**32 - 1')
+    if args.resume and args.seed is not None:
+        parser.error('--seed задаётся для обучения с нуля')
     if not torch.cuda.is_available():
         parser.exit(1, 'Для этого скрипта обучения нужна CUDA.\n')
+    if args.seed is not None:
+        random.seed(args.seed)
+        np.random.seed(args.seed)
+        torch.manual_seed(args.seed)
+        print(f'Training seed: {args.seed}')
 
     # Путь к данным
     BASE_PATH = '/mnt/storage/work_dir/databases'
@@ -131,13 +130,16 @@ def main():
     musan_path = f'{BASE_PATH}/musan_split'
     rir_path = f'{BASE_PATH}/RIRS_NOISES/simulated_rirs'
 
-    # [mHC] Отдельная папка для чекпоинтов, чтобы не перезаписать базовую модель
     models_path = '../data/lab3_models_aug_mhc'
-    fresh_variant = args.init_diag != MHC_INIT_DIAG or args.num_streams != MHC_NUM_STREAMS
+    fresh_variant = (
+        args.init_diag != MHC_INIT_DIAG or args.num_streams != MHC_NUM_STREAMS or args.seed is not None
+    )
     if args.num_streams != MHC_NUM_STREAMS:
         models_path += f'_streams{args.num_streams}'
     if args.init_diag != MHC_INIT_DIAG:
         models_path += f'_diag{args.init_diag}'
+    if args.seed is not None:
+        models_path += f'_seed{args.seed}'
     
     # Генерация списков данных
     train_list = []
@@ -177,13 +179,11 @@ def main():
     trainfunc = AAMSoftmaxLoss(nOut=nOut, nClasses=num_train_spk, margin=margin, scale=scale)
     main_model = MainModel(model, trainfunc).cuda()
 
-    # [mHC] Контроль: число параметров и начальные матрицы смешивания
     print('Number of model parameters: {:d}'.format(sum(p.numel() for p in model.parameters())))
     print('Number of mHC parameters:   {:d}'.format(sum(p.numel() for n, p in model.named_parameters() if n.endswith('mhc.theta'))))
     print(f'mHC streams: {args.num_streams}, init diag: {args.init_diag}')
     print(mhc_summary(model))
     
-    # Инициализация загрузчиков данных С АУГМЕНТАЦИЕЙ
     train_dataset = train_dataset_loader(train_list=train_list, 
                                          max_frames=max_frames_train, 
                                          train_path=train_path,

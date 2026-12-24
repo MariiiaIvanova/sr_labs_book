@@ -5,17 +5,13 @@ import os
 import sys
 import numpy as np
 
-# ВАЖНО: Исправление для numpy
-np.float = float  # Временное решение для совместимости
-
-# Добавляем пути
+np.float = float
 sys.path.append(os.path.realpath('..'))
 
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
-# Импорты из ваших модулей
 from common import download_dataset, concatenate, extract_dataset, part_extract, download_protocol, split_musan
 from exercises_blank import train_dataset_loader, test_dataset_loader, ResNet, MainModel, train_network, test_network
 from ResNetBlocks import BasicBlock
@@ -67,7 +63,7 @@ def main():
     with open(f'{BASE_PATH}/voxceleb1_test/iden_split.txt', 'r') as f:
         lines = f.readlines()
     
-    black_list = os.listdir(f'{BASE_PATH}/voxceleb1_test')
+    black_list = os.listdir(f'{BASE_PATH}/voxceleb1_test/wav')
     num_train_spk = []
     
     for line in lines:

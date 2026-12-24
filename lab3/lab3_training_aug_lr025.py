@@ -1,18 +1,16 @@
+import argparse
 import os
+import random
 import sys
 import numpy as np
 
-# ВАЖНО: Исправление для numpy
-np.float = float  # Временное решение для совместимости
-
-# Добавляем пути
+np.float = float
 sys.path.append(os.path.realpath('..'))
 
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
-# Импорты из ваших модулей
 from common import download_dataset, concatenate, extract_dataset, part_extract, download_protocol, split_musan
 from exercises_blank import train_dataset_loader, test_dataset_loader, ResNet, MainModel, train_network, test_network
 from ResNetBlocks import BasicBlock
@@ -22,6 +20,17 @@ from Scheduler import OneCycleLRScheduler
 from load_save_pth import saveParameters, loadParameters
 
 def main():
+    parser = argparse.ArgumentParser(description='Lab 3: ResNet training with augmentation')
+    parser.add_argument('--seed', type=int, default=None, help='seed для обучения с нуля')
+    args = parser.parse_args()
+    if args.seed is not None:
+        if not 0 <= args.seed < 2**32:
+            parser.error('--seed должен быть в диапазоне от 0 до 2**32 - 1')
+        random.seed(args.seed)
+        np.random.seed(args.seed)
+        torch.manual_seed(args.seed)
+        print(f'Training seed: {args.seed}')
+
     # Путь к данным
     BASE_PATH = '/mnt/storage/work_dir/databases'
 
@@ -40,13 +49,13 @@ def main():
     train_path = f'{BASE_PATH}/voxceleb1_dev/wav'
     batch_size_train = 128
     pin_memory = False
-    num_workers_train = 5
+    num_workers_train = 4 if args.seed is not None else 5
     shuffle = True
 
     max_frames_val = 1000
     val_path = f'{BASE_PATH}/voxceleb1_dev/wav'
     batch_size_val = 128
-    num_workers_val = 5
+    num_workers_val = num_workers_train
 
     lr = 0.25
     weight_decay = 0
@@ -92,7 +101,7 @@ def main():
     trainfunc = AAMSoftmaxLoss(nOut=nOut, nClasses=num_train_spk, margin=margin, scale=scale)
     main_model = MainModel(model, trainfunc).cuda()
 
-    # Инициализация загрузчиков данных С АУГМЕНТАЦИЕЙ
+    # Инициализация загрузчиков данных с аугментацией
     train_dataset = train_dataset_loader(train_list=train_list,
                                          max_frames=max_frames_train,
                                          train_path=train_path,
@@ -118,10 +127,10 @@ def main():
                                     final_div_factor=10000,
                                     total_steps=max_epoch*len(train_loader))
 
-    # Создаем папку для сохранения моделей (с аугментацией)
-    #os.makedirs('../data/lab3_models_aug', exist_ok=True)
     checkpoint_dir = '../data/lab3_models_aug_lr025'
-    os.makedirs(checkpoint_dir, exist_ok=True)
+    if args.seed is not None:
+        checkpoint_dir += f'_seed{args.seed}'
+    os.makedirs(checkpoint_dir, exist_ok=args.seed is None)
 
     # Обучение
     start_epoch = 0

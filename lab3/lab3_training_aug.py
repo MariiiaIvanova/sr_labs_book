@@ -2,17 +2,13 @@ import os
 import sys
 import numpy as np
 
-# ВАЖНО: Исправление для numpy
-np.float = float  # Временное решение для совместимости
-
-# Добавляем пути
+np.float = float
 sys.path.append(os.path.realpath('..'))
 
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
-# Импорты из ваших модулей
 from common import download_dataset, concatenate, extract_dataset, part_extract, download_protocol, split_musan
 from exercises_blank import train_dataset_loader, test_dataset_loader, ResNet, MainModel, train_network, test_network
 from ResNetBlocks import BasicBlock
@@ -92,7 +88,7 @@ def main():
     trainfunc = AAMSoftmaxLoss(nOut=nOut, nClasses=num_train_spk, margin=margin, scale=scale)
     main_model = MainModel(model, trainfunc).cuda()
     
-    # Инициализация загрузчиков данных С АУГМЕНТАЦИЕЙ
+    # Инициализация загрузчиков данных с аугментацией
     train_dataset = train_dataset_loader(train_list=train_list, 
                                          max_frames=max_frames_train, 
                                          train_path=train_path,
